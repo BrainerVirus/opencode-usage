@@ -1,0 +1,691 @@
+import plugin from "@opencode/plugin";
+import ui from "@opencode/ui";
+
+interface UsageWindow {
+  id: string;
+  label: string;
+  usedPercent: number;
+  remainingPercent: number;
+  resetAt: number | null;
+  windowSeconds: number | null;
+  limited: boolean;
+}
+
+interface UsageSection {
+  id: string;
+  title: string;
+  badge?: string;
+  providerId?: string;
+  windows: UsageWindow[];
+  note?: string;
+}
+
+interface LoadState {
+  status: "idle" | "loading" | "ready" | "error";
+  attempt: number;
+  sections: UsageSection[];
+  updatedAt: number;
+  error: string;
+}
+
+const DIALOG_ID = "usage";
+const BUILTIN_NO_RPC = new Set([
+  "opencode",
+  "opencode-go",
+  "google-ai-plan",
+  "openai",
+  "anthropic",
+  "google",
+  "google-vertex",
+  "amazon-bedrock",
+  "azure",
+  "openrouter",
+  "xai",
+  "ollama",
+  "lmstudio",
+  "vllm",
+  "commandcode",
+]);
+
+function clampPercent(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round(Math.min(100, Math.max(0, value)) * 100) / 100;
+}
+
+function formatPercent(value: number): string {
+  const rounded = clampPercent(value);
+  return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(rounded < 1 ? 2 : 1)}%`;
+}
+
+function formatWindowLabel(rawKey: string): string {
+  const base = rawKey.split(":", 1)[0]?.trim().toLowerCase() || rawKey.toLowerCase();
+  if (base === "5h") return "5-Hour";
+  if (base === "rolling") return "Rolling";
+  if (base === "daily") return "Daily";
+  if (base === "weekly" || base === "7d") return "Weekly";
+  if (base === "monthly" || base === "30d") return "Monthly";
+  return rawKey.trim() || "Quota";
+}
+
+function formatReset(resetAt: number | null, now: number): string {
+  if (resetAt === null || !Number.isFinite(resetAt) || resetAt <= now) return "";
+  const minsTotal = Math.max(1, Math.round((resetAt - now) / 60_000));
+  const days = Math.floor(minsTotal / (24 * 60));
+  const hours = Math.floor((minsTotal % (24 * 60)) / 60);
+  const mins = minsTotal % 60;
+  if (days > 0) return hours > 0 ? `Resets in ${days}d ${hours}h` : `Resets in ${days}d`;
+  if (hours > 0) return mins > 0 ? `Resets in ${hours}h ${mins}m` : `Resets in ${hours}h`;
+  return `Resets in ${mins}m`;
+}
+
+function formatUpdatedAgo(updatedAt: number, now: number): string {
+  if (!updatedAt) return "";
+  const secs = Math.max(0, Math.floor((now - updatedAt) / 1_000));
+  if (secs < 10) return "Updated just now";
+  if (secs < 60) return `Updated ${secs}s ago`;
+  const mins = Math.floor(secs / 60);
+  return `Updated ${mins}m ago`;
+}
+
+function barTone(usedPercent: number): "neutral" | "warning" | "danger" {
+  if (usedPercent >= 95) return "danger";
+  if (usedPercent >= 80) return "warning";
+  return "neutral";
+}
+
+function textColorForUsage(usedPercent: number): string {
+  if (usedPercent >= 95) return "status-danger";
+  if (usedPercent >= 80) return "status-warning";
+  return "text-base";
+}
+
+function parseProviderRpc(providerId: string, payload: any): UsageSection[] {
+  const out = payload?.output ?? payload;
+  if (!out || !out.ok || !out.windows || typeof out.windows !== "object") return [];
+  const providerName =
+    typeof out.providerName === "string" && out.providerName.trim()
+      ? out.providerName.trim()
+      : providerId;
+
+  const grouped: Record<string, UsageWindow[]> = {};
+  const scopeOrder: string[] = [];
+
+  for (const [rawKey, entry] of Object.entries<any>(out.windows)) {
+    const colon = rawKey.indexOf(":");
+    const windowKey = colon >= 0 ? rawKey.slice(0, colon) : rawKey;
+    const scopeName = colon >= 0 ? rawKey.slice(colon + 1).trim() : "";
+    const used =
+      typeof entry?.usedPercent === "number" && Number.isFinite(entry.usedPercent)
+        ? clampPercent(entry.usedPercent)
+        : typeof entry?.remainingPercent === "number" && Number.isFinite(entry.remainingPercent)
+          ? clampPercent(100 - entry.remainingPercent)
+          : null;
+    if (used === null) continue;
+
+    const remaining =
+      typeof entry?.remainingPercent === "number" && Number.isFinite(entry.remainingPercent)
+        ? clampPercent(entry.remainingPercent)
+        : clampPercent(100 - used);
+    const resetAt =
+      typeof entry?.resetAt === "number" && Number.isFinite(entry.resetAt) && entry.resetAt > 0
+        ? entry.resetAt
+        : null;
+    const windowSeconds =
+      typeof entry?.windowSeconds === "number" && Number.isFinite(entry.windowSeconds)
+        ? entry.windowSeconds
+        : null;
+
+    if (!grouped[scopeName]) {
+      grouped[scopeName] = [];
+      scopeOrder.push(scopeName);
+    }
+    grouped[scopeName].push({
+      id: `${providerId}:${rawKey}`,
+      label: formatWindowLabel(windowKey),
+      usedPercent: used,
+      remainingPercent: remaining,
+      resetAt,
+      windowSeconds,
+      limited: used >= 100,
+    });
+  }
+
+  return scopeOrder.map((scopeName) => {
+    const windows = grouped[scopeName].sort(
+      (a, b) => (a.windowSeconds ?? 9e15) - (b.windowSeconds ?? 9e15),
+    );
+    return {
+      id: scopeName ? `${providerId}:${scopeName}` : providerId,
+      title: scopeName ? `${providerName} — ${scopeName}` : providerName,
+      providerId,
+      windows,
+    };
+  });
+}
+
+function parseCoreLimits(coreJson: any, googleDirect: any): UsageSection[] {
+  const data = coreJson?.data ?? coreJson;
+  const sections: UsageSection[] = [];
+
+  const coreGoogle = data?.google;
+  if (coreGoogle?.status === "available" && typeof coreGoogle.usedPercent === "number") {
+    const used = clampPercent(coreGoogle.usedPercent);
+    sections.push({
+      id: "google-ai-plan",
+      title: "Google AI Ultra",
+      providerId: "google-ai-plan",
+      windows: [
+        {
+          id: "google-ai-plan:monthly",
+          label: "Monthly allowance",
+          usedPercent: used,
+          remainingPercent:
+            typeof coreGoogle.remainingPercent === "number"
+              ? clampPercent(coreGoogle.remainingPercent)
+              : clampPercent(100 - used),
+          resetAt: typeof coreGoogle.resetsAt === "number" ? coreGoogle.resetsAt : null,
+          windowSeconds: 30 * 86_400,
+          limited: used >= 100,
+        },
+      ],
+    });
+  } else if (googleDirect?.status === "available" && typeof googleDirect.usedPercent === "number") {
+    const used = clampPercent(googleDirect.usedPercent);
+    sections.push({
+      id: "google-ai-plan",
+      title: "Google AI Ultra",
+      providerId: "google-ai-plan",
+      windows: [
+        {
+          id: "google-ai-plan:monthly",
+          label: "Monthly allowance",
+          usedPercent: used,
+          remainingPercent:
+            typeof googleDirect.remainingPercent === "number"
+              ? clampPercent(googleDirect.remainingPercent)
+              : clampPercent(100 - used),
+          resetAt: typeof googleDirect.resetsAt === "number" ? googleDirect.resetsAt : null,
+          windowSeconds: 30 * 86_400,
+          limited: used >= 100,
+        },
+      ],
+    });
+  }
+
+  const go = data?.go;
+  if (go && typeof go === "object") {
+    const goWindows: UsageWindow[] = [];
+    const entries: Array<[string, number]> = [
+      ["rolling", 5 * 3600],
+      ["weekly", 7 * 86_400],
+      ["monthly", 30 * 86_400],
+    ];
+    for (let i = 0; i < entries.length; i++) {
+      const [key, secs] = entries[i];
+      const item = go[key];
+      if (!item || typeof item.percent !== "number") continue;
+      const used = clampPercent(item.percent);
+      goWindows.push({
+        id: `opencode-go:${key}`,
+        label: formatWindowLabel(key),
+        usedPercent: used,
+        remainingPercent: clampPercent(100 - used),
+        resetAt: typeof item.resetsAt === "number" ? item.resetsAt : null,
+        windowSeconds: secs,
+        limited: item.limited === true || used >= 100,
+      });
+    }
+    if (goWindows.length > 0) {
+      sections.push({
+        id: "opencode-go",
+        title: "OpenCode Go",
+        providerId: "opencode-go",
+        windows: goWindows,
+      });
+    }
+  }
+
+  const workspace = data?.workspace;
+  const budgets = Array.isArray(data?.budgets) ? data.budgets : [];
+  if (workspace?.name) {
+    sections.push({
+      id: "opencode-console",
+      title: "OpenCode Console",
+      badge: String(workspace.name),
+      providerId: "opencode",
+      windows: [],
+      note:
+        budgets.length === 0
+          ? `No budgets apply to you. Paid models stop only if ${workspace.name} runs out of credits.`
+          : `${budgets.length} workspace budget${budgets.length === 1 ? "" : "s"} active.`,
+    });
+  }
+
+  return sections;
+}
+
+function findTightestWindow(sections: UsageSection[]): { title: string; win: UsageWindow } | null {
+  let worst: { title: string; win: UsageWindow } | null = null;
+  for (let i = 0; i < sections.length; i++) {
+    const section = sections[i];
+    // Prefer active non-Go meters first unless Go is the only one.
+    for (let j = 0; j < section.windows.length; j++) {
+      const win = section.windows[j];
+      if (!worst || win.usedPercent > worst.win.usedPercent) {
+        worst = { title: section.title, win };
+      }
+    }
+  }
+  return worst;
+}
+
+function renderSectionCard(section: UsageSection, now: number) {
+  const headerChildren: any[] = [
+    ui.text(section.title, { size: 13, weight: "medium", color: "text-weak" }),
+  ];
+  if (section.badge) {
+    headerChildren.push(ui.badge({ text: section.badge, variant: "neutral" }));
+  }
+
+  let bodyNode: any;
+  if (section.windows.length === 0) {
+    bodyNode = ui.frame(
+      {
+        direction: "col",
+        w: "full",
+        px: 14,
+        py: 12,
+        gap: 4,
+        fill: "surface-1",
+        border: "border-weak",
+        borderWidth: 1,
+        radius: 8,
+      },
+      [ui.text(section.note || "No active limits", { size: 13, color: "text-weak" })],
+    );
+  } else {
+    const rows: any[] = [];
+    for (let i = 0; i < section.windows.length; i++) {
+      const win = section.windows[i];
+      if (i > 0) rows.push(ui.divider({ color: "border-weak" }));
+      const resetText = formatReset(win.resetAt, now);
+      const rightChildren: any[] = [
+        ui.text(`${formatPercent(win.usedPercent)} used`, {
+          size: 13,
+          weight: "medium",
+          tabular: true,
+          color: textColorForUsage(win.usedPercent),
+        }),
+      ];
+      if (resetText) {
+        rightChildren.push(ui.text("·", { size: 13, color: "text-weaker" }));
+        rightChildren.push(ui.text(resetText, { size: 13, tabular: true, color: "text-weak" }));
+      }
+      rows.push(
+        ui.col({ w: "full", px: 14, py: 12, gap: 8 }, [
+          ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
+            ui.text(win.label, { size: 13, weight: "medium", color: "text-strong" }),
+            ui.row({ align: "center", gap: 6 }, rightChildren),
+          ]),
+          ui.progressBar({
+            value: win.usedPercent,
+            max: 100,
+            tone: barTone(win.usedPercent),
+            height: 6,
+            label: `${section.title} ${win.label}: ${formatPercent(win.usedPercent)} used`,
+          }),
+        ]),
+      );
+    }
+    bodyNode = ui.frame(
+      {
+        direction: "col",
+        w: "full",
+        fill: "surface-1",
+        border: "border-weak",
+        borderWidth: 1,
+        radius: 8,
+      },
+      rows,
+    );
+  }
+
+  return ui.col({ w: "full", gap: 6 }, [
+    ui.row({ w: "full", align: "center", gap: 8 }, headerChildren),
+    bodyNode,
+  ]);
+}
+
+export default plugin.defineWindow((ctx) => {
+  const Server = ctx.GetService("Server");
+  const Dialog = ctx.GetService("Dialog");
+  const Models = ctx.GetService("Models");
+  const Store = ctx.GetService("Store");
+
+  const showTitlebar = Store.Value<boolean>("show-titlebar", true);
+  const showComposerPill = Store.Value<boolean>("show-composer-pill", true);
+  const changed = ctx.CreateSignal();
+
+  let state: LoadState = {
+    status: "idle",
+    attempt: 0,
+    sections: [],
+    updatedAt: 0,
+    error: "",
+  };
+
+  function loadAll(force: boolean) {
+    const attempt = state.attempt + 1;
+    if (!Server.IsLive()) {
+      state = {
+        status: "error",
+        attempt,
+        sections: state.sections,
+        updatedAt: state.updatedAt,
+        error: "OpenCode server is offline.",
+      };
+      changed.Fire();
+      return;
+    }
+
+    state = {
+      status: "loading",
+      attempt,
+      sections: state.sections,
+      updatedAt: state.updatedAt,
+      error: "",
+    };
+    changed.Fire();
+
+    task.spawn(async () => {
+      try {
+        const [coreRes, aggRes] = await Promise.all([
+          Server.RequestAsync("GET", "/api/experimental/usage/limits"),
+          Server.RpcAsync("opencode-usage", "read", { force }),
+        ]);
+
+        if (state.attempt !== attempt) return;
+
+        const agg = aggRes.ok ? (aggRes.json?.output ?? aggRes.json) : null;
+        const hidden = new Set<string>(
+          Array.isArray(agg?.hiddenProviders) ? agg.hiddenProviders : [],
+        );
+
+        const providerIds = new Set<string>();
+        if (Array.isArray(agg?.providers)) {
+          for (let i = 0; i < agg.providers.length; i++) {
+            const id = agg.providers[i]?.id;
+            if (typeof id === "string" && id && !BUILTIN_NO_RPC.has(id) && !hidden.has(id)) {
+              providerIds.add(id);
+            }
+          }
+        }
+        const catalogModels = Models.List();
+        for (let i = 0; i < catalogModels.length; i++) {
+          const pid = catalogModels[i]?.providerId;
+          if (typeof pid === "string" && pid && !BUILTIN_NO_RPC.has(pid) && !hidden.has(pid)) {
+            providerIds.add(pid);
+          }
+        }
+
+        const rpcProviderList = Array.from(providerIds);
+        const rpcResults = await Promise.all(
+          rpcProviderList.map((pid) =>
+            Server.RpcAsync(`provider-usage.${pid}`, "read", {}).then(
+              (res) => ({ pid, res }),
+              () => ({ pid, res: null }),
+            ),
+          ),
+        );
+
+        if (state.attempt !== attempt) return;
+
+        const rpcSections: UsageSection[] = [];
+        for (let i = 0; i < rpcResults.length; i++) {
+          const item = rpcResults[i];
+          if (!item.res || !item.res.ok) continue;
+          const parsed = parseProviderRpc(item.pid, item.res.json);
+          for (let j = 0; j < parsed.length; j++) rpcSections.push(parsed[j]);
+        }
+
+        const coreSections = parseCoreLimits(
+          coreRes.ok ? coreRes.json : undefined,
+          agg?.googleDirect,
+        ).filter((s) => !s.providerId || !hidden.has(s.providerId));
+
+        // Put Google AI Ultra first, then provider RPCs (Gemini Agent etc.), then OpenCode Go & Console.
+        const googleCore = coreSections.filter((s) => s.id === "google-ai-plan");
+        const otherCore = coreSections.filter((s) => s.id !== "google-ai-plan");
+        const combined = [...googleCore, ...rpcSections, ...otherCore];
+
+        state = {
+          status: "ready",
+          attempt,
+          sections: combined,
+          updatedAt: Date.now(),
+          error: "",
+        };
+        changed.Fire();
+      } catch (err: any) {
+        if (state.attempt !== attempt) return;
+        state = {
+          status: "error",
+          attempt,
+          sections: state.sections,
+          updatedAt: state.updatedAt,
+          error: err?.message ? String(err.message) : "Failed to load subscription usage.",
+        };
+        changed.Fire();
+      }
+    });
+  }
+
+  function openUsageModal() {
+    Dialog.Open(DIALOG_ID);
+    loadAll(true);
+  }
+
+  // Modal dialog matching OpenCode Desktop's native Usage modal.
+  ctx.AddDialog({
+    id: DIALOG_ID,
+    title: "Usage",
+    size: "tall",
+    radius: 12,
+    render: (view) => {
+      const live = Server.IsLive();
+      const ver = `${state.status}:${state.attempt}:${state.updatedAt}:${live}:${changed.Version()}`;
+      return view.Memo("usage-dialog", ver, () => {
+        const now = Date.now();
+        const children: any[] = [];
+
+        if (state.status === "loading" && state.sections.length === 0) {
+          children.push(
+            ui.col({ w: "full", py: 24, gap: 10, align: "center" }, [
+              ui.progressBar({ indeterminate: true, tone: "accent", height: 4 }),
+              ui.text("Loading subscription limits…", { size: 13, color: "text-weak" }),
+            ]),
+          );
+        } else if (state.error && state.sections.length === 0) {
+          children.push(
+            ui.frame(
+              {
+                direction: "col",
+                w: "full",
+                px: 14,
+                py: 12,
+                gap: 6,
+                fill: "status-danger-bg",
+                border: "status-danger",
+                borderWidth: 1,
+                radius: 8,
+              },
+              [ui.text(state.error, { size: 13, color: "status-danger-strong" })],
+            ),
+          );
+        } else if (state.sections.length === 0) {
+          children.push(
+            ui.frame(
+              {
+                direction: "col",
+                w: "full",
+                px: 14,
+                py: 14,
+                gap: 4,
+                fill: "surface-1",
+                border: "border-weak",
+                borderWidth: 1,
+                radius: 8,
+              },
+              [
+                ui.text("No subscription limits detected", {
+                  size: 13,
+                  weight: "medium",
+                  color: "text-strong",
+                }),
+                ui.text(
+                  "Connect OpenCode Go, Google AI Ultra, or a provider plugin exposing provider-usage RPC.",
+                  { size: 12, color: "text-weak" },
+                ),
+              ],
+            ),
+          );
+        } else {
+          for (let i = 0; i < state.sections.length; i++) {
+            children.push(renderSectionCard(state.sections[i], now));
+          }
+        }
+
+        const updatedLabel =
+          state.status === "loading"
+            ? "Refreshing…"
+            : formatUpdatedAgo(state.updatedAt, now) || "Not refreshed yet";
+
+        const footer = ui.row({ w: "full", align: "center", justify: "between", pt: 4 }, [
+          ui.text(updatedLabel, { size: 12, color: "text-weaker" }),
+          ui.button({
+            text: "Refresh",
+            variant: "ghost",
+            size: "small",
+            loading: state.status === "loading",
+            disabled: !live,
+            onPress: view.Handler(() => loadAll(true)),
+          }),
+        ]);
+
+        return ui.col({ w: "full", px: 16, pb: 16, pt: 4, gap: 14, scrollY: true }, [
+          ...children,
+          footer,
+        ]);
+      });
+    },
+  });
+
+  // Command palette entry, hotkey, and slash command.
+  ctx.AddCommand({
+    id: "open",
+    title: "Usage: All subscriptions",
+    description: "Show usage limits across OpenCode Go, Google AI Ultra, Gemini Agent, and plugins",
+    keywords: "usage quota limits subscription gemini antigravity google ultra",
+    section: "general",
+    bind: "mod+shift+u",
+    slash: { name: "usage-all" },
+    run: () => openUsageModal(),
+  });
+
+  // Titlebar button (toggleable in Settings › Plugins).
+  ctx.AddTitlebarItem({
+    id: "usage-button",
+    alwaysInTitlebar: true,
+    show: () => {
+      if (!showTitlebar.Get()) return null;
+      const tight = findTightestWindow(state.sections.filter((s) => s.id !== "opencode-go"));
+      const label =
+        tight && tight.win.usedPercent >= 80
+          ? `${tight.win.label} ${formatPercent(tight.win.usedPercent)}`
+          : "Usage";
+      return {
+        icon: "gauge",
+        label,
+        title: "Subscription usage limits (Cmd+Shift+U)",
+        busy: state.status === "loading" && state.sections.length === 0,
+        pressed: Dialog.IsOpen(DIALOG_ID),
+      };
+    },
+    run: () => openUsageModal(),
+  });
+
+  // Composer pill showing tightest non-exhausted / active quota window above prompt bar.
+  ctx.AddComposerPill({
+    id: "usage-pill",
+    order: 90,
+    show: () => {
+      if (!showComposerPill.Get()) return null;
+      const primarySections = state.sections.filter((s) => s.id !== "opencode-go");
+      const target = findTightestWindow(primarySections.length > 0 ? primarySections : state.sections);
+      if (!target) {
+        return {
+          icon: "gauge",
+          label: "Usage",
+          title: "Open subscription usage limits",
+        };
+      }
+      const rem = formatPercent(target.win.remainingPercent);
+      const tone =
+        target.win.usedPercent >= 95
+          ? "danger"
+          : target.win.usedPercent >= 80
+            ? "warning"
+            : undefined;
+      return {
+        icon: "gauge",
+        label: `${target.win.label} ${rem} left`,
+        title: `${target.title} — click to inspect all subscriptions`,
+        ...(tone ? { tone } : {}),
+      };
+    },
+    run: () => openUsageModal(),
+  });
+
+  // Settings › Plugins toggles.
+  ctx.AddSetting({
+    id: "show-titlebar",
+    title: "Show Usage button in titlebar",
+    description: "Display a compact Usage button in the top titlebar",
+    keywords: "usage quota limits titlebar",
+    render: (view) =>
+      ui.switch({
+        checked: showTitlebar.Get(),
+        onChange: view.Handler((ev: any) => {
+          showTitlebar.Set(Boolean(ev.checked));
+          changed.Fire();
+        }),
+      }),
+  });
+
+  ctx.AddSetting({
+    id: "show-composer-pill",
+    title: "Show Usage pill above composer",
+    description: "Display the tightest active quota window above the prompt bar",
+    keywords: "usage quota limits composer pill",
+    render: (view) =>
+      ui.switch({
+        checked: showComposerPill.Get(),
+        onChange: view.Handler((ev: any) => {
+          showComposerPill.Set(Boolean(ev.checked));
+          changed.Fire();
+        }),
+      }),
+  });
+
+  // Warm initial usage snapshot once server connects and refresh on provider/model updates.
+  Server.Connected.Connect((connected) => {
+    if (connected) loadAll(false);
+  });
+  Models.Changed.Connect(() => {
+    if (Server.IsLive() && state.status !== "loading") loadAll(false);
+  });
+
+  if (Server.IsLive()) {
+    loadAll(false);
+  }
+});

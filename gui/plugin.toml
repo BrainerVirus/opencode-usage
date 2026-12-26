@@ -1,0 +1,27 @@
+id = "opencode-usage"
+name = "Usage"
+version = "0.1.0"
+contract = "1.22"
+entry = "init.ts"
+description = "Native Usage modal, titlebar button, and composer pill across OpenCode Go, Console, Google AI Ultra, Gemini Agent, and provider-usage plugins"
+capabilities = ["server-rpc"]
+
+[[stores]]
+name = "show-titlebar"
+
+[[stores]]
+name = "show-composer-pill"
+
+[[settings_search]]
+id = "show-titlebar"
+page = "plugins"
+title = "Show Usage button in titlebar"
+description = "Display a compact Usage button in the top titlebar"
+keywords = "usage quota limits titlebar bar"
+
+[[settings_search]]
+id = "show-composer-pill"
+page = "plugins"
+title = "Show Usage pill above composer"
+description = "Display the tightest active quota window above the prompt bar"
+keywords = "usage quota limits composer pill"
