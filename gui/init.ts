@@ -21,15 +21,150 @@ interface UsageSection {
   noteBody?: string;
 }
 
+interface CachedPill {
+  readonly titlebarLabel: string;
+  readonly composerLabel: string;
+  readonly composerTitle: string;
+  readonly composerTone?: "warning" | "danger";
+}
+
 interface LoadState {
   status: "idle" | "loading" | "ready" | "error";
   attempt: number;
   sections: UsageSection[];
   updatedAt: number;
   error: string;
+  pill: CachedPill;
 }
 
 const DIALOG_ID = "usage";
+const MIN_AUTO_REFRESH_MS = 60_000;
+
+// Frozen shared style objects are decoded once by Rune and reused across frames.
+const S_DIALOG_ROOT = Object.freeze({ w: "full" as const });
+const S_DIALOG_HEADER = Object.freeze({ title: "Usage", wrapTitle: false });
+const S_DIALOG_BODY = Object.freeze({
+  w: "full" as const,
+  maxH: 440,
+  shrink: true,
+  scrollY: true,
+  px: 16,
+  pt: 4,
+  pb: 14,
+  gap: 14,
+});
+const S_DIVIDER = Object.freeze({ color: "border-weak" as const });
+const S_FOOTER = Object.freeze({
+  w: "full" as const,
+  px: 16,
+  py: 12,
+  align: "center" as const,
+  justify: "between" as const,
+  gap: 8,
+});
+const S_UPDATED_TEXT = Object.freeze({ size: 12, color: "text-weaker" as const, noWrap: true });
+const S_SECTION_COL = Object.freeze({ w: "full" as const, minW: 0, gap: 6 });
+const S_SECTION_HEADER = Object.freeze({
+  w: "full" as const,
+  minW: 0,
+  align: "center" as const,
+  gap: 8,
+});
+const S_SECTION_TITLE = Object.freeze({
+  size: 13,
+  weight: "medium" as const,
+  color: "text-weak" as const,
+  truncate: true,
+  shrink: true,
+});
+const S_CARD_FRAME = Object.freeze({
+  direction: "col" as const,
+  w: "full" as const,
+  fill: "surface-1" as const,
+  border: "border-weak" as const,
+  borderWidth: 1,
+  radius: 8,
+  clip: true,
+});
+const S_NOTE_FRAME = Object.freeze({
+  direction: "col" as const,
+  w: "full" as const,
+  px: 14,
+  py: 12,
+  gap: 4,
+  fill: "surface-1" as const,
+  border: "border-weak" as const,
+  borderWidth: 1,
+  radius: 8,
+  clip: true,
+});
+const S_ERROR_FRAME = Object.freeze({
+  direction: "col" as const,
+  w: "full" as const,
+  px: 14,
+  py: 12,
+  gap: 6,
+  fill: "status-danger-bg" as const,
+  border: "status-danger" as const,
+  borderWidth: 1,
+  radius: 8,
+  clip: true,
+});
+const S_ROW_COL = Object.freeze({ w: "full" as const, px: 14, py: 12, gap: 8 });
+const S_ROW_TOP = Object.freeze({
+  w: "full" as const,
+  minW: 0,
+  align: "center" as const,
+  justify: "between" as const,
+  gap: 8,
+});
+const S_ROW_RIGHT = Object.freeze({ align: "center" as const, gap: 6 });
+const S_ROW_LABEL = Object.freeze({
+  size: 13,
+  weight: "medium" as const,
+  color: "text-strong" as const,
+  truncate: true,
+  shrink: true,
+});
+const S_DOT = Object.freeze({ size: 13, color: "text-weaker" as const, noWrap: true });
+const S_RESET_TEXT = Object.freeze({
+  size: 13,
+  tabular: true,
+  noWrap: true,
+  color: "text-weak" as const,
+});
+const S_NOTE_TITLE = Object.freeze({
+  w: "full" as const,
+  size: 13,
+  weight: "medium" as const,
+  color: "text-strong" as const,
+  wrap: true,
+});
+const S_NOTE_BODY = Object.freeze({
+  w: "full" as const,
+  size: 12,
+  color: "text-weak" as const,
+  wrap: true,
+});
+const S_ERROR_TEXT = Object.freeze({
+  w: "full" as const,
+  size: 13,
+  color: "status-danger-strong" as const,
+  wrap: true,
+});
+const S_LOADING_COL = Object.freeze({
+  w: "full" as const,
+  py: 24,
+  gap: 10,
+  align: "center" as const,
+});
+const S_LOADING_BAR = Object.freeze({ indeterminate: true, tone: "accent" as const, height: 4 });
+const S_LOADING_TEXT = Object.freeze({ size: 13, color: "text-weak" as const });
+const DEFAULT_PILL: CachedPill = Object.freeze({
+  titlebarLabel: "Usage",
+  composerLabel: "Usage",
+  composerTitle: "Open subscription usage limits",
+});
 const BUILTIN_NO_RPC = new Set([
   "opencode",
   "opencode-go",
@@ -288,16 +423,37 @@ function findTightestWindow(sections: UsageSection[]): { title: string; win: Usa
   return worst;
 }
 
+function computeCachedPill(sections: UsageSection[]): CachedPill {
+  const nonGo: UsageSection[] = [];
+  for (let i = 0; i < sections.length; i++) {
+    if (sections[i].id !== "opencode-go") nonGo.push(sections[i]);
+  }
+  const tightNonGo = findTightestWindow(nonGo);
+  const titlebarLabel =
+    tightNonGo && tightNonGo.win.usedPercent >= 80
+      ? `${tightNonGo.win.label} ${formatPercent(tightNonGo.win.usedPercent)}`
+      : "Usage";
+
+  const target = tightNonGo ?? findTightestWindow(sections);
+  if (!target) return DEFAULT_PILL;
+
+  const rem = formatPercent(target.win.remainingPercent);
+  const composerTone: "warning" | "danger" | undefined =
+    target.win.usedPercent >= 95
+      ? "danger"
+      : target.win.usedPercent >= 80
+        ? "warning"
+        : undefined;
+  return {
+    titlebarLabel,
+    composerLabel: `${target.win.label} ${rem} left`,
+    composerTitle: `${target.title} — click to inspect all subscriptions`,
+    ...(composerTone ? { composerTone } : {}),
+  };
+}
+
 function renderSectionCard(section: UsageSection, now: number) {
-  const headerChildren: any[] = [
-    ui.text(section.title, {
-      size: 13,
-      weight: "medium",
-      color: "text-weak",
-      truncate: true,
-      shrink: true,
-    }),
-  ];
+  const headerChildren: any[] = [ui.text(section.title, S_SECTION_TITLE)];
   if (section.badge) {
     headerChildren.push(ui.badge({ text: section.badge, variant: "neutral" }));
   }
@@ -305,52 +461,15 @@ function renderSectionCard(section: UsageSection, now: number) {
   let bodyNode: any;
   if (section.windows.length === 0) {
     const noteLines: any[] = [];
-    if (section.noteTitle) {
-      noteLines.push(
-        ui.text(section.noteTitle, {
-          w: "full",
-          size: 13,
-          weight: "medium",
-          color: "text-strong",
-          wrap: true,
-        }),
-      );
-    }
-    if (section.noteBody) {
-      noteLines.push(
-        ui.text(section.noteBody, {
-          w: "full",
-          size: 12,
-          color: "text-weak",
-          wrap: true,
-        }),
-      );
-    }
-    if (noteLines.length === 0) {
-      noteLines.push(
-        ui.text("No active limits", { w: "full", size: 13, color: "text-weak", wrap: true }),
-      );
-    }
-    bodyNode = ui.frame(
-      {
-        direction: "col",
-        w: "full",
-        px: 14,
-        py: 12,
-        gap: 4,
-        fill: "surface-1",
-        border: "border-weak",
-        borderWidth: 1,
-        radius: 8,
-        clip: true,
-      },
-      noteLines,
-    );
+    if (section.noteTitle) noteLines.push(ui.text(section.noteTitle, S_NOTE_TITLE));
+    if (section.noteBody) noteLines.push(ui.text(section.noteBody, S_NOTE_BODY));
+    if (noteLines.length === 0) noteLines.push(ui.text("No active limits", S_NOTE_BODY));
+    bodyNode = ui.frame(S_NOTE_FRAME, noteLines);
   } else {
     const rows: any[] = [];
     for (let i = 0; i < section.windows.length; i++) {
       const win = section.windows[i];
-      if (i > 0) rows.push(ui.divider({ color: "border-weak" }));
+      if (i > 0) rows.push(ui.divider(S_DIVIDER));
       const resetText = formatReset(win.resetAt, now);
       const rightChildren: any[] = [
         ui.text(`${formatPercent(win.usedPercent)} used`, {
@@ -362,22 +481,14 @@ function renderSectionCard(section: UsageSection, now: number) {
         }),
       ];
       if (resetText) {
-        rightChildren.push(ui.text("·", { size: 13, color: "text-weaker", noWrap: true }));
-        rightChildren.push(
-          ui.text(resetText, { size: 13, tabular: true, noWrap: true, color: "text-weak" }),
-        );
+        rightChildren.push(ui.text("·", S_DOT));
+        rightChildren.push(ui.text(resetText, S_RESET_TEXT));
       }
       rows.push(
-        ui.col({ w: "full", px: 14, py: 12, gap: 8 }, [
-          ui.row({ w: "full", minW: 0, align: "center", justify: "between", gap: 8 }, [
-            ui.text(win.label, {
-              size: 13,
-              weight: "medium",
-              color: "text-strong",
-              truncate: true,
-              shrink: true,
-            }),
-            ui.row({ align: "center", gap: 6 }, rightChildren),
+        ui.col(S_ROW_COL, [
+          ui.row(S_ROW_TOP, [
+            ui.text(win.label, S_ROW_LABEL),
+            ui.row(S_ROW_RIGHT, rightChildren),
           ]),
           ui.progressBar({
             w: "full",
@@ -390,24 +501,10 @@ function renderSectionCard(section: UsageSection, now: number) {
         ]),
       );
     }
-    bodyNode = ui.frame(
-      {
-        direction: "col",
-        w: "full",
-        fill: "surface-1",
-        border: "border-weak",
-        borderWidth: 1,
-        radius: 8,
-        clip: true,
-      },
-      rows,
-    );
+    bodyNode = ui.frame(S_CARD_FRAME, rows);
   }
 
-  return ui.col({ w: "full", minW: 0, gap: 6 }, [
-    ui.row({ w: "full", minW: 0, align: "center", gap: 8 }, headerChildren),
-    bodyNode,
-  ]);
+  return ui.col(S_SECTION_COL, [ui.row(S_SECTION_HEADER, headerChildren), bodyNode]);
 }
 
 export default plugin.defineWindow((ctx) => {
@@ -420,15 +517,24 @@ export default plugin.defineWindow((ctx) => {
   const showComposerPill = Store.Value<boolean>("show-composer-pill", true);
   const changed = ctx.CreateSignal();
 
+  // Negative cache: remember providers that returned no `provider-usage.<id>` RPC until catalog changes.
+  const missingRpcProviders = new Set<string>();
+
   let state: LoadState = {
     status: "idle",
     attempt: 0,
     sections: [],
     updatedAt: 0,
     error: "",
+    pill: DEFAULT_PILL,
   };
 
   function loadAll(force: boolean) {
+    if (!force && state.status === "loading") return;
+    if (!force && state.updatedAt > 0 && Date.now() - state.updatedAt < MIN_AUTO_REFRESH_MS) {
+      return;
+    }
+
     const attempt = state.attempt + 1;
     if (!Server.IsLive()) {
       state = {
@@ -437,6 +543,7 @@ export default plugin.defineWindow((ctx) => {
         sections: state.sections,
         updatedAt: state.updatedAt,
         error: "OpenCode server is offline.",
+        pill: state.pill,
       };
       changed.Fire();
       return;
@@ -448,6 +555,7 @@ export default plugin.defineWindow((ctx) => {
       sections: state.sections,
       updatedAt: state.updatedAt,
       error: "",
+      pill: state.pill,
     };
     changed.Fire();
 
@@ -469,7 +577,13 @@ export default plugin.defineWindow((ctx) => {
         if (Array.isArray(agg?.providers)) {
           for (let i = 0; i < agg.providers.length; i++) {
             const id = agg.providers[i]?.id;
-            if (typeof id === "string" && id && !BUILTIN_NO_RPC.has(id) && !hidden.has(id)) {
+            if (
+              typeof id === "string" &&
+              id &&
+              !BUILTIN_NO_RPC.has(id) &&
+              !hidden.has(id) &&
+              !missingRpcProviders.has(id)
+            ) {
               providerIds.add(id);
             }
           }
@@ -477,7 +591,13 @@ export default plugin.defineWindow((ctx) => {
         const catalogModels = Models.List();
         for (let i = 0; i < catalogModels.length; i++) {
           const pid = catalogModels[i]?.providerId;
-          if (typeof pid === "string" && pid && !BUILTIN_NO_RPC.has(pid) && !hidden.has(pid)) {
+          if (
+            typeof pid === "string" &&
+            pid &&
+            !BUILTIN_NO_RPC.has(pid) &&
+            !hidden.has(pid) &&
+            !missingRpcProviders.has(pid)
+          ) {
             providerIds.add(pid);
           }
         }
@@ -497,7 +617,10 @@ export default plugin.defineWindow((ctx) => {
         const rpcSections: UsageSection[] = [];
         for (let i = 0; i < rpcResults.length; i++) {
           const item = rpcResults[i];
-          if (!item.res || !item.res.ok) continue;
+          if (!item.res || !item.res.ok) {
+            if (item.res && item.res.status === 404) missingRpcProviders.add(item.pid);
+            continue;
+          }
           const parsed = parseProviderRpc(item.pid, item.res.json);
           for (let j = 0; j < parsed.length; j++) rpcSections.push(parsed[j]);
         }
@@ -518,6 +641,7 @@ export default plugin.defineWindow((ctx) => {
           sections: combined,
           updatedAt: Date.now(),
           error: "",
+          pill: computeCachedPill(combined),
         };
         changed.Fire();
       } catch (err: any) {
@@ -528,6 +652,7 @@ export default plugin.defineWindow((ctx) => {
           sections: state.sections,
           updatedAt: state.updatedAt,
           error: err?.message ? String(err.message) : "Failed to load subscription usage.",
+          pill: state.pill,
         };
         changed.Fire();
       }
@@ -554,65 +679,22 @@ export default plugin.defineWindow((ctx) => {
 
         if (state.status === "loading" && state.sections.length === 0) {
           children.push(
-            ui.col({ w: "full", py: 24, gap: 10, align: "center" }, [
-              ui.progressBar({ indeterminate: true, tone: "accent", height: 4 }),
-              ui.text("Loading subscription limits…", { size: 13, color: "text-weak" }),
+            ui.col(S_LOADING_COL, [
+              ui.progressBar(S_LOADING_BAR),
+              ui.text("Loading subscription limits…", S_LOADING_TEXT),
             ]),
           );
         } else if (state.error && state.sections.length === 0) {
-          children.push(
-            ui.frame(
-              {
-                direction: "col",
-                w: "full",
-                px: 14,
-                py: 12,
-                gap: 6,
-                fill: "status-danger-bg",
-                border: "status-danger",
-                borderWidth: 1,
-                radius: 8,
-                clip: true,
-              },
-              [
-                ui.text(state.error, {
-                  w: "full",
-                  size: 13,
-                  color: "status-danger-strong",
-                  wrap: true,
-                }),
-              ],
-            ),
-          );
+          children.push(ui.frame(S_ERROR_FRAME, [ui.text(state.error, S_ERROR_TEXT)]));
         } else if (state.sections.length === 0) {
           children.push(
-            ui.frame(
-              {
-                direction: "col",
-                w: "full",
-                px: 14,
-                py: 14,
-                gap: 4,
-                fill: "surface-1",
-                border: "border-weak",
-                borderWidth: 1,
-                radius: 8,
-                clip: true,
-              },
-              [
-                ui.text("No subscription limits detected", {
-                  w: "full",
-                  size: 13,
-                  weight: "medium",
-                  color: "text-strong",
-                  wrap: true,
-                }),
-                ui.text(
-                  "Connect OpenCode Go, Google AI Ultra, or a provider plugin exposing provider-usage RPC.",
-                  { w: "full", size: 12, color: "text-weak", wrap: true },
-                ),
-              ],
-            ),
+            ui.frame(S_NOTE_FRAME, [
+              ui.text("No subscription limits detected", S_NOTE_TITLE),
+              ui.text(
+                "Connect OpenCode Go, Google AI Ultra, or a provider plugin exposing provider-usage RPC.",
+                S_NOTE_BODY,
+              ),
+            ]),
           );
         } else {
           for (let i = 0; i < state.sections.length; i++) {
@@ -625,37 +707,22 @@ export default plugin.defineWindow((ctx) => {
             ? "Refreshing…"
             : formatUpdatedAgo(state.updatedAt, now) || "Not refreshed yet";
 
-        const footer = ui.row(
-          { w: "full", px: 16, py: 12, align: "center", justify: "between", gap: 8 },
-          [
-            ui.text(updatedLabel, { size: 12, color: "text-weaker", noWrap: true }),
-            ui.button({
-              text: "Refresh",
-              variant: "ghost",
-              size: "small",
-              loading: state.status === "loading",
-              disabled: !live,
-              onPress: view.Handler(() => loadAll(true)),
-            }),
-          ],
-        );
+        const footer = ui.row(S_FOOTER, [
+          ui.text(updatedLabel, S_UPDATED_TEXT),
+          ui.button({
+            text: "Refresh",
+            variant: "ghost",
+            size: "small",
+            loading: state.status === "loading",
+            disabled: !live,
+            onPress: view.Handler(() => loadAll(true)),
+          }),
+        ]);
 
-        return ui.col({ w: "full" }, [
-          ui.dialogHeader({ title: "Usage", wrapTitle: false }),
-          ui.col(
-            {
-              w: "full",
-              maxH: 440,
-              shrink: true,
-              scrollY: true,
-              px: 16,
-              pt: 4,
-              pb: 14,
-              gap: 14,
-            },
-            children,
-          ),
-          ui.divider({ color: "border-weak" }),
+        return ui.col(S_DIALOG_ROOT, [
+          ui.dialogHeader(S_DIALOG_HEADER),
+          ui.col(S_DIALOG_BODY, children),
+          ui.divider(S_DIVIDER),
           footer,
         ]);
       });
@@ -674,20 +741,15 @@ export default plugin.defineWindow((ctx) => {
     run: () => openUsageModal(),
   });
 
-  // Titlebar button (toggleable in Settings › Plugins).
+  // Titlebar button (O(1) read from precomputed state.pill; toggleable in Settings › Plugins).
   ctx.AddTitlebarItem({
     id: "usage-button",
     alwaysInTitlebar: true,
     show: () => {
       if (!showTitlebar.Get()) return null;
-      const tight = findTightestWindow(state.sections.filter((s) => s.id !== "opencode-go"));
-      const label =
-        tight && tight.win.usedPercent >= 80
-          ? `${tight.win.label} ${formatPercent(tight.win.usedPercent)}`
-          : "Usage";
       return {
         icon: "gauge",
-        label,
+        label: state.pill.titlebarLabel,
         title: "Subscription usage limits (Cmd+Shift+U)",
         busy: state.status === "loading" && state.sections.length === 0,
         pressed: Dialog.IsOpen(DIALOG_ID),
@@ -696,33 +758,17 @@ export default plugin.defineWindow((ctx) => {
     run: () => openUsageModal(),
   });
 
-  // Composer pill showing tightest non-exhausted / active quota window above prompt bar.
+  // Composer pill (O(1) read from precomputed state.pill; toggleable in Settings › Plugins).
   ctx.AddComposerPill({
     id: "usage-pill",
     order: 90,
     show: () => {
       if (!showComposerPill.Get()) return null;
-      const primarySections = state.sections.filter((s) => s.id !== "opencode-go");
-      const target = findTightestWindow(primarySections.length > 0 ? primarySections : state.sections);
-      if (!target) {
-        return {
-          icon: "gauge",
-          label: "Usage",
-          title: "Open subscription usage limits",
-        };
-      }
-      const rem = formatPercent(target.win.remainingPercent);
-      const tone =
-        target.win.usedPercent >= 95
-          ? "danger"
-          : target.win.usedPercent >= 80
-            ? "warning"
-            : undefined;
       return {
         icon: "gauge",
-        label: `${target.win.label} ${rem} left`,
-        title: `${target.title} — click to inspect all subscriptions`,
-        ...(tone ? { tone } : {}),
+        label: state.pill.composerLabel,
+        title: state.pill.composerTitle,
+        ...(state.pill.composerTone ? { tone: state.pill.composerTone } : {}),
       };
     },
     run: () => openUsageModal(),
@@ -759,12 +805,13 @@ export default plugin.defineWindow((ctx) => {
       }),
   });
 
-  // Warm initial usage snapshot once server connects and refresh on provider/model updates.
+  // Warm initial usage snapshot once server connects; clear RPC negative cache on catalog change.
   Server.Connected.Connect((connected) => {
     if (connected) loadAll(false);
   });
   Models.Changed.Connect(() => {
-    if (Server.IsLive() && state.status !== "loading") loadAll(false);
+    missingRpcProviders.clear();
+    if (Server.IsLive() && Dialog.IsOpen(DIALOG_ID)) loadAll(false);
   });
 
   if (Server.IsLive()) {
