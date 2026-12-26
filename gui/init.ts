@@ -17,7 +17,8 @@ interface UsageSection {
   badge?: string;
   providerId?: string;
   windows: UsageWindow[];
-  note?: string;
+  noteTitle?: string;
+  noteBody?: string;
 }
 
 interface LoadState {
@@ -150,6 +151,13 @@ function parseProviderRpc(providerId: string, payload: any): UsageSection[] {
     });
   }
 
+  scopeOrder.sort((a, b) => {
+    const aGemini = /gemini/i.test(a) ? 0 : 1;
+    const bGemini = /gemini/i.test(b) ? 0 : 1;
+    if (aGemini !== bGemini) return aGemini - bGemini;
+    return a.localeCompare(b);
+  });
+
   return scopeOrder.map((scopeName) => {
     const windows = grouped[scopeName].sort(
       (a, b) => (a.windowSeconds ?? 9e15) - (b.windowSeconds ?? 9e15),
@@ -254,10 +262,11 @@ function parseCoreLimits(coreJson: any, googleDirect: any): UsageSection[] {
       badge: String(workspace.name),
       providerId: "opencode",
       windows: [],
-      note:
+      noteTitle:
         budgets.length === 0
-          ? `No budgets apply to you. Paid models stop only if ${workspace.name} runs out of credits.`
-          : `${budgets.length} workspace budget${budgets.length === 1 ? "" : "s"} active.`,
+          ? "No budgets apply to you"
+          : `${budgets.length} workspace budget${budgets.length === 1 ? "" : "s"} active`,
+      noteBody: `Paid models stop only if ${workspace.name} runs out of credits.`,
     });
   }
 
@@ -281,7 +290,13 @@ function findTightestWindow(sections: UsageSection[]): { title: string; win: Usa
 
 function renderSectionCard(section: UsageSection, now: number) {
   const headerChildren: any[] = [
-    ui.text(section.title, { size: 13, weight: "medium", color: "text-weak" }),
+    ui.text(section.title, {
+      size: 13,
+      weight: "medium",
+      color: "text-weak",
+      truncate: true,
+      shrink: true,
+    }),
   ];
   if (section.badge) {
     headerChildren.push(ui.badge({ text: section.badge, variant: "neutral" }));
@@ -289,6 +304,33 @@ function renderSectionCard(section: UsageSection, now: number) {
 
   let bodyNode: any;
   if (section.windows.length === 0) {
+    const noteLines: any[] = [];
+    if (section.noteTitle) {
+      noteLines.push(
+        ui.text(section.noteTitle, {
+          w: "full",
+          size: 13,
+          weight: "medium",
+          color: "text-strong",
+          wrap: true,
+        }),
+      );
+    }
+    if (section.noteBody) {
+      noteLines.push(
+        ui.text(section.noteBody, {
+          w: "full",
+          size: 12,
+          color: "text-weak",
+          wrap: true,
+        }),
+      );
+    }
+    if (noteLines.length === 0) {
+      noteLines.push(
+        ui.text("No active limits", { w: "full", size: 13, color: "text-weak", wrap: true }),
+      );
+    }
     bodyNode = ui.frame(
       {
         direction: "col",
@@ -300,8 +342,9 @@ function renderSectionCard(section: UsageSection, now: number) {
         border: "border-weak",
         borderWidth: 1,
         radius: 8,
+        clip: true,
       },
-      [ui.text(section.note || "No active limits", { size: 13, color: "text-weak" })],
+      noteLines,
     );
   } else {
     const rows: any[] = [];
@@ -314,20 +357,30 @@ function renderSectionCard(section: UsageSection, now: number) {
           size: 13,
           weight: "medium",
           tabular: true,
+          noWrap: true,
           color: textColorForUsage(win.usedPercent),
         }),
       ];
       if (resetText) {
-        rightChildren.push(ui.text("·", { size: 13, color: "text-weaker" }));
-        rightChildren.push(ui.text(resetText, { size: 13, tabular: true, color: "text-weak" }));
+        rightChildren.push(ui.text("·", { size: 13, color: "text-weaker", noWrap: true }));
+        rightChildren.push(
+          ui.text(resetText, { size: 13, tabular: true, noWrap: true, color: "text-weak" }),
+        );
       }
       rows.push(
         ui.col({ w: "full", px: 14, py: 12, gap: 8 }, [
-          ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
-            ui.text(win.label, { size: 13, weight: "medium", color: "text-strong" }),
+          ui.row({ w: "full", minW: 0, align: "center", justify: "between", gap: 8 }, [
+            ui.text(win.label, {
+              size: 13,
+              weight: "medium",
+              color: "text-strong",
+              truncate: true,
+              shrink: true,
+            }),
             ui.row({ align: "center", gap: 6 }, rightChildren),
           ]),
           ui.progressBar({
+            w: "full",
             value: win.usedPercent,
             max: 100,
             tone: barTone(win.usedPercent),
@@ -345,13 +398,14 @@ function renderSectionCard(section: UsageSection, now: number) {
         border: "border-weak",
         borderWidth: 1,
         radius: 8,
+        clip: true,
       },
       rows,
     );
   }
 
-  return ui.col({ w: "full", gap: 6 }, [
-    ui.row({ w: "full", align: "center", gap: 8 }, headerChildren),
+  return ui.col({ w: "full", minW: 0, gap: 6 }, [
+    ui.row({ w: "full", minW: 0, align: "center", gap: 8 }, headerChildren),
     bodyNode,
   ]);
 }
@@ -518,8 +572,16 @@ export default plugin.defineWindow((ctx) => {
                 border: "status-danger",
                 borderWidth: 1,
                 radius: 8,
+                clip: true,
               },
-              [ui.text(state.error, { size: 13, color: "status-danger-strong" })],
+              [
+                ui.text(state.error, {
+                  w: "full",
+                  size: 13,
+                  color: "status-danger-strong",
+                  wrap: true,
+                }),
+              ],
             ),
           );
         } else if (state.sections.length === 0) {
@@ -535,16 +597,19 @@ export default plugin.defineWindow((ctx) => {
                 border: "border-weak",
                 borderWidth: 1,
                 radius: 8,
+                clip: true,
               },
               [
                 ui.text("No subscription limits detected", {
+                  w: "full",
                   size: 13,
                   weight: "medium",
                   color: "text-strong",
+                  wrap: true,
                 }),
                 ui.text(
                   "Connect OpenCode Go, Google AI Ultra, or a provider plugin exposing provider-usage RPC.",
-                  { size: 12, color: "text-weak" },
+                  { w: "full", size: 12, color: "text-weak", wrap: true },
                 ),
               ],
             ),
@@ -560,20 +625,38 @@ export default plugin.defineWindow((ctx) => {
             ? "Refreshing…"
             : formatUpdatedAgo(state.updatedAt, now) || "Not refreshed yet";
 
-        const footer = ui.row({ w: "full", align: "center", justify: "between", pt: 4 }, [
-          ui.text(updatedLabel, { size: 12, color: "text-weaker" }),
-          ui.button({
-            text: "Refresh",
-            variant: "ghost",
-            size: "small",
-            loading: state.status === "loading",
-            disabled: !live,
-            onPress: view.Handler(() => loadAll(true)),
-          }),
-        ]);
+        const footer = ui.row(
+          { w: "full", px: 16, py: 12, align: "center", justify: "between", gap: 8 },
+          [
+            ui.text(updatedLabel, { size: 12, color: "text-weaker", noWrap: true }),
+            ui.button({
+              text: "Refresh",
+              variant: "ghost",
+              size: "small",
+              loading: state.status === "loading",
+              disabled: !live,
+              onPress: view.Handler(() => loadAll(true)),
+            }),
+          ],
+        );
 
-        return ui.col({ w: "full", px: 16, pb: 16, pt: 4, gap: 14, scrollY: true }, [
-          ...children,
+        return ui.col({ w: "full", h: "full", minH: 0 }, [
+          ui.dialogHeader({ title: "Usage", wrapTitle: false }),
+          ui.col(
+            {
+              w: "full",
+              grow: 1,
+              shrink: true,
+              minH: 0,
+              scrollY: true,
+              px: 16,
+              pt: 4,
+              pb: 14,
+              gap: 14,
+            },
+            children,
+          ),
+          ui.divider({ color: "border-weak" }),
           footer,
         ]);
       });
