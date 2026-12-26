@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PACKAGE="${PACKAGE:-opencode-usage}"
+PACKAGE="${PACKAGE:-@brainervirus/opencode-usage}"
 REPO="${REPO:-BrainerVirus/opencode-usage}"
 WORKFLOW="${WORKFLOW:-release.yml}"
 

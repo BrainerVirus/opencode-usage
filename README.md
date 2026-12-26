@@ -1,4 +1,4 @@
-# opencode-usage
+# @brainervirus/opencode-usage
 
 A native OpenCode Desktop (`./gui-experimental`) + Server plugin that aggregates all of your readable subscription quotas into one native **Usage** modal, titlebar button, and composer pill.
 
@@ -27,7 +27,7 @@ A native OpenCode Desktop (`./gui-experimental`) + Server plugin that aggregates
 {
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
-    "opencode-usage@latest"
+    "@brainervirus/opencode-usage@latest"
   ]
 }
 ```
@@ -39,7 +39,7 @@ Or with options:
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
     {
-      "package": "opencode-usage@latest",
+      "package": "@brainervirus/opencode-usage@latest",
       "options": {
         "readGooglePlanDirect": false,
         "extraRpcProviders": [],

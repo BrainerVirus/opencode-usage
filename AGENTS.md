@@ -1,6 +1,6 @@
 # AGENTS.md
 
-OpenCode V2 Server + Desktop GUI (`./gui-experimental`) plugin (`opencode-usage`) aggregating subscription usage limits into a native OpenCode Desktop modal, titlebar button, and composer pill.
+OpenCode V2 Server + Desktop GUI (`./gui-experimental`) plugin (`@brainervirus/opencode-usage`) aggregating subscription usage limits into a native OpenCode Desktop modal, titlebar button, and composer pill.
 
 ## Commands
 

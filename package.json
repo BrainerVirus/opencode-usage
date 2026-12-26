@@ -1,5 +1,5 @@
 {
-  "name": "opencode-usage",
+  "name": "@brainervirus/opencode-usage",
   "version": "0.1.0",
   "description": "Native OpenCode Desktop Usage modal, titlebar pill, and composer pill aggregating OpenCode Go/Console, Google AI Ultra, Gemini Agent, and any provider-usage.* RPC plugin",
   "keywords": [
