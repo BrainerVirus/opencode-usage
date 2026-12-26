@@ -1,6 +1,6 @@
 id = "opencode-usage"
 name = "Usage"
-version = "0.1.0"
+version = "0.1.1"
 contract = "1.22"
 entry = "init.ts"
 description = "Native Usage modal, titlebar button, and composer pill across OpenCode Go, Console, Google AI Ultra, Gemini Agent, and provider-usage plugins"
