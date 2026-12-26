@@ -640,14 +640,13 @@ export default plugin.defineWindow((ctx) => {
           ],
         );
 
-        return ui.col({ w: "full", h: "full", minH: 0 }, [
+        return ui.col({ w: "full" }, [
           ui.dialogHeader({ title: "Usage", wrapTitle: false }),
           ui.col(
             {
               w: "full",
-              grow: 1,
+              maxH: 440,
               shrink: true,
-              minH: 0,
               scrollY: true,
               px: 16,
               pt: 4,
