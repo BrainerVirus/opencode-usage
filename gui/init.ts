@@ -22,7 +22,6 @@ interface UsageSection {
 }
 
 interface CachedPill {
-  readonly titlebarLabel: string;
   readonly composerLabel: string;
   readonly composerTitle: string;
   readonly composerTone?: "warning" | "danger";
@@ -161,7 +160,6 @@ const S_LOADING_COL = Object.freeze({
 const S_LOADING_BAR = Object.freeze({ indeterminate: true, tone: "accent" as const, height: 4 });
 const S_LOADING_TEXT = Object.freeze({ size: 13, color: "text-weak" as const });
 const DEFAULT_PILL: CachedPill = Object.freeze({
-  titlebarLabel: "Usage",
   composerLabel: "Usage",
   composerTitle: "Open subscription usage limits",
 });
@@ -429,11 +427,6 @@ function computeCachedPill(sections: UsageSection[]): CachedPill {
     if (sections[i].id !== "opencode-go") nonGo.push(sections[i]);
   }
   const tightNonGo = findTightestWindow(nonGo);
-  const titlebarLabel =
-    tightNonGo && tightNonGo.win.usedPercent >= 80
-      ? `${tightNonGo.win.label} ${formatPercent(tightNonGo.win.usedPercent)}`
-      : "Usage";
-
   const target = tightNonGo ?? findTightestWindow(sections);
   if (!target) return DEFAULT_PILL;
 
@@ -445,7 +438,6 @@ function computeCachedPill(sections: UsageSection[]): CachedPill {
         ? "warning"
         : undefined;
   return {
-    titlebarLabel,
     composerLabel: `${target.win.label} ${rem} left`,
     composerTitle: `${target.title} — click to inspect all subscriptions`,
     ...(composerTone ? { composerTone } : {}),
@@ -513,7 +505,6 @@ export default plugin.defineWindow((ctx) => {
   const Models = ctx.GetService("Models");
   const Store = ctx.GetService("Store");
 
-  const showTitlebar = Store.Value<boolean>("show-titlebar", true);
   const showComposerPill = Store.Value<boolean>("show-composer-pill", true);
   const changed = ctx.CreateSignal();
 
@@ -741,23 +732,6 @@ export default plugin.defineWindow((ctx) => {
     run: () => openUsageModal(),
   });
 
-  // Titlebar button (O(1) read from precomputed state.pill; toggleable in Settings › Plugins).
-  ctx.AddTitlebarItem({
-    id: "usage-button",
-    alwaysInTitlebar: true,
-    show: () => {
-      if (!showTitlebar.Get()) return null;
-      return {
-        icon: "gauge",
-        label: state.pill.titlebarLabel,
-        title: "Subscription usage limits (Cmd+Shift+U)",
-        busy: state.status === "loading" && state.sections.length === 0,
-        pressed: Dialog.IsOpen(DIALOG_ID),
-      };
-    },
-    run: () => openUsageModal(),
-  });
-
   // Composer pill (O(1) read from precomputed state.pill; toggleable in Settings › Plugins).
   ctx.AddComposerPill({
     id: "usage-pill",
@@ -774,22 +748,7 @@ export default plugin.defineWindow((ctx) => {
     run: () => openUsageModal(),
   });
 
-  // Settings › Plugins toggles.
-  ctx.AddSetting({
-    id: "show-titlebar",
-    title: "Show Usage button in titlebar",
-    description: "Display a compact Usage button in the top titlebar",
-    keywords: "usage quota limits titlebar",
-    render: (view) =>
-      ui.switch({
-        checked: showTitlebar.Get(),
-        onChange: view.Handler((ev: any) => {
-          showTitlebar.Set(Boolean(ev.checked));
-          changed.Fire();
-        }),
-      }),
-  });
-
+  // Settings › Plugins toggle.
   ctx.AddSetting({
     id: "show-composer-pill",
     title: "Show Usage pill above composer",

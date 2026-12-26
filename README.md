@@ -1,6 +1,6 @@
 # @brainervirus/opencode-usage
 
-A native OpenCode Desktop (`./gui-experimental`) + Server plugin that aggregates all of your readable subscription quotas into one native **Usage** modal, titlebar button, and composer pill.
+A native OpenCode Desktop (`./gui-experimental`) + Server plugin that aggregates all of your readable subscription quotas into one native **Usage** modal and composer pill.
 
 ## What It Shows
 
@@ -12,7 +12,6 @@ A native OpenCode Desktop (`./gui-experimental`) + Server plugin that aggregates
 ## Native Desktop Surfaces
 
 - **Usage Modal (`Cmd+Shift+U` / `/usage-all` / Command Palette):** Matches OpenCode Desktop's native Usage modal (grouped bordered cards, tabular `% used · Resets in ...`, neutral/amber/red threshold bars, manual Refresh button).
-- **Titlebar Button:** Compact gauge button pinned to the titlebar (`alwaysInTitlebar: true`), toggleable in **Settings › Plugins**.
 - **Composer Pill:** Subtle pill above the prompt bar showing the tightest active remaining quota window (`warning`/`danger` tone when low), toggleable in **Settings › Plugins**.
 - **CLI / Agent Access:** Exposes `usage_limits` tool and `/limits` slash command.
 
